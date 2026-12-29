@@ -1,0 +1,98 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source
+        env:
+          SRC_PW: ${{ secrets.SRC_PW }}
+        run: |
+          cat src.enc.part* > /tmp/src.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/src.enc -out /tmp/src.tar.gz -pass env:SRC_PW
+          sha256sum /tmp/src.tar.gz
+          mkdir -p src && tar -xzf /tmp/src.tar.gz -C src
+          # دلتا صغيرة فوق المصدر: بتسمح بتعديل الكود من غير ما نرفع
+          # أرشيف الأصول (٣٧٥ ميجا) كل مرة.
+          if [ -f delta.tar.gz ]; then tar -xzf delta.tar.gz -C src && echo DELTA_APPLIED; fi
+          grep ^version src/pubspec.yaml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK (preinstalled runner image)
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          CMD=$(ls -d $SDK/cmdline-tools/*/bin | head -1)
+          echo "sdkmanager at $CMD"
+          yes | $CMD/sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | $CMD/sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" || true
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+          echo "$CMD" >> $GITHUB_PATH
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.4
+          channel: stable
+          cache: true
+      - name: Accept Android licenses
+        run: yes | flutter doctor --android-licenses > /dev/null 2>&1 || true
+      - name: Gradle settings
+        working-directory: src
+        run: |
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g' 'org.gradle.daemon=false' 'org.gradle.parallel=false' 'kotlin.compiler.execution.strategy=in-process' 'android.useAndroidX=true' 'android.enableJetifier=false' 'android.builtInKotlin=false' 'android.newDsl=false' > android/gradle.properties
+      # Fail fast: a compile error must stop the run here, in about 90 seconds,
+      # not after a 3-minute Gradle build. No set +e on these two steps.
+      - name: Analyze (fatal on errors)
+        working-directory: src
+        run: |
+          flutter pub get
+          flutter analyze lib --no-fatal-infos --no-fatal-warnings
+      - name: Asset path test (fatal)
+        working-directory: src
+        run: flutter test test/site_asset_paths_test.dart
+      # حارس التمثيل: أي حقل بيتحفظ لازم يرجع بعد التحميل.
+      - name: Item json round-trip (fatal)
+        working-directory: src
+        run: flutter test test/item_json_test.dart
+      - name: Build
+        working-directory: src
+        run: |
+          flutter --version
+          set +e
+          flutter build apk --release --target-platform android-arm64 --no-shrink > /tmp/bd.log 2>&1
+          echo "BUILD_EXIT=$?" >> /tmp/bd.log
+          tail -40 /tmp/bd.log
+          ls -la build/app/outputs/flutter-apk/
+          grep -q 'BUILD_EXIT=0' /tmp/bd.log
+      - name: Publish result (no API needed)
+        if: always()
+        run: |
+          set +e
+          APK=$(ls -S src/build/app/outputs/flutter-apk/*.apk 2>/dev/null | head -1)
+          VER=$(grep '^version:' src/pubspec.yaml | awk '{print $2}')
+          if [ -z "$APK" ]; then
+            { printf 'STATUS=BUILD_FAILED\nVERSION=%s\n--- build ---\n' "$VER"
+              tail -40 /tmp/bd.log 2>/dev/null; } > RESULT.txt
+          else
+            SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+            SIZE=$(stat -c%s "$APK")
+            printf 'STATUS=OK\nVERSION=%s\nSIZE=%s\nSHA256=%s\n' "$VER" "$SIZE" "$SHA" > RESULT.txt
+          fi
+          cat RESULT.txt
+          git config user.email "ci@local" && git config user.name "ci"
+          git add -f RESULT.txt
+          git commit -m "result" || true
+          git push origin HEAD:${{ github.ref_name }} || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: src/build/app/outputs/flutter-apk/*.apk
+          retention-days: 1
