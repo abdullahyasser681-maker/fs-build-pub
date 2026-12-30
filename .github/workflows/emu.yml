@@ -1,0 +1,41 @@
+name: emu
+on:
+  workflow_dispatch:
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the delivered APK
+        run: |
+          curl -sSL -o app.apk "https://github.com/abdullahyasser681-maker/factory-safety-apk/releases/download/v2.4.0/factory-safety-2-4-0.apk"
+          ls -l app.apk
+          unzip -l app.apk | grep 'lib/' || true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set +e
+            adb install -r app.apk > /tmp/inst.log 2>&1
+            echo "INSTALL_EXIT=$?"
+            cat /tmp/inst.log
+            adb shell pm list packages | grep factory_safety
+            adb shell am start -n com.abdullahyasser.factory_safety/.MainActivity > /tmp/launch.log 2>&1
+            echo "LAUNCH_EXIT=$?"
+            cat /tmp/launch.log
+            sleep 30
+            adb exec-out screencap -p > shot.png
+            ls -l shot.png
+            adb logcat -d -t 400 | grep -iE 'flutter|impeller|fatal|dlopen|UnsatisfiedLink' | tail -40 || true
