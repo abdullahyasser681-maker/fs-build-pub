@@ -38,4 +38,11 @@ jobs:
             sleep 30
             adb exec-out screencap -p > shot.png
             ls -l shot.png
-            adb logcat -d -t 400 | grep -iE 'flutter|impeller|fatal|dlopen|UnsatisfiedLink' | tail -40 || true
+            adb shell dumpsys activity activities | grep -i factory_safety | head -5 || true
+            adb logcat -d -t 800 | grep -iE 'flutter|impeller|fatal|dlopen|UnsatisfiedLink|factory_safety' | tail -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emu-shot
+          path: shot.png
+          if-no-files-found: warn
