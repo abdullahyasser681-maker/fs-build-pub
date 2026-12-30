@@ -1,4 +1,4 @@
-STATUS=OK
-VERSION=3.0.0+3000
-SIZE=382087259
-SHA256=105f8d4a60ceb2878a9c2ba112294369a27604307c02b823b882caf6bd6ab787
+STATUS=BUILD_FAILED
+VERSION=3.1.0+3100
+--- build ---
+Running Gradle task 'assembleRelease'...                        
