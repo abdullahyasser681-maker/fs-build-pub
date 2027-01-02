@@ -1,0 +1,47 @@
+name: render
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source (base + after delta)
+        env:
+          SRC_PW: ${{ secrets.SRC_PW }}
+        run: |
+          cat src.enc.part* > /tmp/src.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/src.enc -out /tmp/src.tar.gz -pass env:SRC_PW
+          mkdir -p src && tar -xzf /tmp/src.tar.gz -C src
+          tar -xzf delta_after.tar.gz -C src
+          grep ^version src/pubspec.yaml
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.4
+          channel: stable
+          cache: true
+      - name: Render the two screens at phone size (goldens)
+        run: |
+          set +e
+          cd src
+          flutter pub get > /tmp/r.log 2>&1
+          flutter test --update-goldens test/lab_render_test.dart >> /tmp/r.log 2>&1
+          echo "RENDER_EXIT=$?" >> /tmp/r.log
+          tail -40 /tmp/r.log
+          ls -la test/goldens 2>/dev/null
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp src/test/goldens/*.png out/ 2>/dev/null || true
+          cp /tmp/r.log out/ 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders
+          path: out/**
+          retention-days: 3
