@@ -4,9 +4,9 @@ on:
 permissions:
   contents: write
 jobs:
-  shots:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Unpack source (base + before/after deltas)
@@ -30,10 +30,8 @@ jobs:
         run: |
           SDK=/usr/local/lib/android/sdk
           CMD=$(ls -d $SDK/cmdline-tools/*/bin | head -1)
-          echo "sdkmanager at $CMD"
           yes | $CMD/sdkmanager --licenses > /dev/null 2>&1 || true
           yes | $CMD/sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /tmp/sdk.log 2>&1 || true
-          tail -3 /tmp/sdk.log
           echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
           echo "$CMD" >> $GITHUB_PATH
@@ -57,67 +55,80 @@ jobs:
           echo "PUBGET_EXIT=$?" >> /tmp/an.log
           flutter analyze lib --no-fatal-infos --no-fatal-warnings >> /tmp/an.log 2>&1
           echo "ANALYZE_EXIT=$?" >> /tmp/an.log
+          echo "ANALYZE_ERRORS=$(grep -c 'error •' /tmp/an.log)" >> /tmp/an.log
           flutter test test/crane_stability_test.dart test/space_fit_test.dart > /tmp/tst.log 2>&1
           echo "TEST_EXIT=$?" >> /tmp/tst.log
-          echo "=== analyze tail ==="; tail -25 /tmp/an.log
-          echo "=== tests tail ==="; tail -20 /tmp/tst.log
-      - name: Build before (x86_64, simulation screen)
+          echo "=== analyze tail ==="; tail -6 /tmp/an.log
+          echo "=== tests tail ==="; tail -4 /tmp/tst.log
+      - name: Build before (arm64, simulation screen)
         run: |
           set +e
+          mkdir -p /tmp/apks
           cd src_before
-          export SHOT_ABI=x86_64
           flutter pub get > /tmp/b0.log 2>&1
-          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=scene >> /tmp/b0.log 2>&1
+          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=scene >> /tmp/b0.log 2>&1
           echo "BUILD_BEFORE_EXIT=$?" >> /tmp/b0.log
-          tail -6 /tmp/b0.log
-          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/before.apk
-          ls -la /tmp/before.apk
-      - name: Build after crane (x86_64, auto run of the four boom lengths)
+          tail -4 /tmp/b0.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/before.apk
+      - name: Build after crane (arm64, auto run of the four boom lengths)
         run: |
           set +e
           cd src
-          export SHOT_ABI=x86_64
-          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=crane --dart-define=DEMO_RUN=true > /tmp/b1.log 2>&1
+          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=crane --dart-define=DEMO_RUN=true > /tmp/b1.log 2>&1
           echo "BUILD_CRANE_EXIT=$?" >> /tmp/b1.log
-          tail -6 /tmp/b1.log
-          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/crane.apk
-          ls -la /tmp/crane.apk
-      - name: Build after sketch (x86_64, model already built)
+          tail -4 /tmp/b1.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/crane.apk
+      - name: Build after sketch (arm64, model already built)
         run: |
           set +e
           cd src
-          export SHOT_ABI=x86_64
-          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=sketch --dart-define=DEMO_BUILT=true > /tmp/b2.log 2>&1
+          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=sketch --dart-define=DEMO_BUILT=true > /tmp/b2.log 2>&1
           echo "BUILD_SKETCH_EXIT=$?" >> /tmp/b2.log
-          tail -6 /tmp/b2.log
-          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/sketch.apk
-          ls -la /tmp/sketch.apk
+          tail -4 /tmp/b2.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/sketch.apk
+          ls -la /tmp/apks
+          cp /tmp/an.log /tmp/tst.log /tmp/b0.log /tmp/b1.log /tmp/b2.log /tmp/apks/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: /tmp/apks/*
+          retention-days: 3
+  shots:
+    needs: build
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: /tmp/apks
       - name: Emulator screenshots
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           target: google_apis
-          arch: x86_64
+          arch: arm64-v8a
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -camera-back none
           script: bash shots.sh
       - name: Collect results
         if: always()
         run: |
           mkdir -p out
-          cp -a /tmp/shots/*.png out/ 2>/dev/null || true
-          cp /tmp/an.log out/ 2>/dev/null || true
-          cp /tmp/tst.log out/ 2>/dev/null || true
-          cp /tmp/b0.log /tmp/b1.log /tmp/b2.log out/ 2>/dev/null || true
+          cp -a /tmp/shots/. out/ 2>/dev/null || true
+          cp /tmp/apks/an.log /tmp/apks/tst.log out/ 2>/dev/null || true
+          cp /tmp/apks/b0.log /tmp/apks/b1.log /tmp/apks/b2.log out/ 2>/dev/null || true
           cp /tmp/logcat.txt out/ 2>/dev/null || true
           ls -la out | head -40
           {
-            echo "ANALYZE: $(grep ANALYZE_EXIT /tmp/an.log 2>/dev/null)"
-            echo "TESTS: $(grep TEST_EXIT /tmp/tst.log 2>/dev/null)"
-            echo "BUILD_BEFORE: $(grep BUILD_BEFORE_EXIT /tmp/b0.log 2>/dev/null)"
-            echo "BUILD_CRANE: $(grep BUILD_CRANE_EXIT /tmp/b1.log 2>/dev/null)"
-            echo "BUILD_SKETCH: $(grep BUILD_SKETCH_EXIT /tmp/b2.log 2>/dev/null)"
+            echo "ANALYZE: $(grep ANALYZE_EXIT /tmp/apks/an.log 2>/dev/null) $(grep ANALYZE_ERRORS /tmp/apks/an.log 2>/dev/null)"
+            echo "TESTS: $(grep TEST_EXIT /tmp/apks/tst.log 2>/dev/null)"
+            echo "BUILD_BEFORE: $(grep BUILD_BEFORE_EXIT /tmp/apks/b0.log 2>/dev/null)"
+            echo "BUILD_CRANE: $(grep BUILD_CRANE_EXIT /tmp/apks/b1.log 2>/dev/null)"
+            echo "BUILD_SKETCH: $(grep BUILD_SKETCH_EXIT /tmp/apks/b2.log 2>/dev/null)"
             echo "SHOTS: $(ls /tmp/shots/*.png 2>/dev/null | wc -l)"
           } > out/RESULT.txt
           cat out/RESULT.txt
