@@ -66,7 +66,7 @@ jobs:
           mkdir -p /tmp/apks
           cd src_before
           flutter pub get > /tmp/b0.log 2>&1
-          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=scene >> /tmp/b0.log 2>&1
+          export SHOT_ABI=x86_64; flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=scene >> /tmp/b0.log 2>&1
           echo "BUILD_BEFORE_EXIT=$?" >> /tmp/b0.log
           tail -4 /tmp/b0.log
           cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/before.apk
@@ -74,7 +74,7 @@ jobs:
         run: |
           set +e
           cd src
-          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=crane --dart-define=DEMO_RUN=true > /tmp/b1.log 2>&1
+          export SHOT_ABI=x86_64; flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=crane --dart-define=DEMO_RUN=true > /tmp/b1.log 2>&1
           echo "BUILD_CRANE_EXIT=$?" >> /tmp/b1.log
           tail -4 /tmp/b1.log
           cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/crane.apk
@@ -82,7 +82,7 @@ jobs:
         run: |
           set +e
           cd src
-          flutter build apk --debug --target-platform android-arm64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=sketch --dart-define=DEMO_BUILT=true > /tmp/b2.log 2>&1
+          export SHOT_ABI=x86_64; flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=sketch --dart-define=DEMO_BUILT=true > /tmp/b2.log 2>&1
           echo "BUILD_SKETCH_EXIT=$?" >> /tmp/b2.log
           tail -4 /tmp/b2.log
           cp build/app/outputs/flutter-apk/app-debug.apk /tmp/apks/sketch.apk
@@ -93,26 +93,28 @@ jobs:
           name: apks
           path: /tmp/apks/*
           retention-days: 3
-  shots:
+  emu:
     needs: build
-    runs-on: macos-14
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: apks
           path: /tmp/apks
-      - name: Emulator screenshots
+      - name: Emulator screenshots (TCG, no KVM on the runner)
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          target: google_apis
-          arch: arm64-v8a
-          profile: pixel_6
+          api-level: 28
+          target: default
+          arch: x86_64
+          profile: pixel_2
           disable-animations: true
-          emulator-boot-timeout: 1200
-          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -camera-back none
+          emulator-boot-timeout: 2400
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
           script: bash shots.sh
       - name: Collect results
         if: always()
