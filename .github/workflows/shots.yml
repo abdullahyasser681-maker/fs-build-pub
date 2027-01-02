@@ -1,0 +1,129 @@
+name: shots
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source (base + before/after deltas)
+        env:
+          SRC_PW: ${{ secrets.SRC_PW }}
+        run: |
+          cat src.enc.part* > /tmp/src.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/src.enc -out /tmp/src.tar.gz -pass env:SRC_PW
+          sha256sum /tmp/src.tar.gz
+          mkdir -p src && tar -xzf /tmp/src.tar.gz -C src
+          cp -a src src_before
+          tar -xzf delta_after.tar.gz -C src
+          tar -xzf delta_before.tar.gz -C src_before
+          echo "--- after ---"; grep ^version src/pubspec.yaml
+          echo "--- before ---"; grep ^version src_before/pubspec.yaml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK (preinstalled runner image)
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          CMD=$(ls -d $SDK/cmdline-tools/*/bin | head -1)
+          echo "sdkmanager at $CMD"
+          yes | $CMD/sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | $CMD/sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /tmp/sdk.log 2>&1 || true
+          tail -3 /tmp/sdk.log
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+          echo "$CMD" >> $GITHUB_PATH
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.4
+          channel: stable
+          cache: true
+      - name: Accept Android licenses
+        run: yes | flutter doctor --android-licenses > /dev/null 2>&1 || true
+      - name: Gradle settings
+        run: |
+          for d in src src_before; do
+            printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g' 'org.gradle.daemon=false' 'org.gradle.parallel=false' 'kotlin.compiler.execution.strategy=in-process' 'android.useAndroidX=true' 'android.enableJetifier=false' 'android.builtInKotlin=false' 'android.newDsl=false' > $d/android/gradle.properties
+          done
+      - name: Analyze and unit tests (after)
+        run: |
+          set +e
+          cd src
+          flutter pub get > /tmp/an.log 2>&1
+          echo "PUBGET_EXIT=$?" >> /tmp/an.log
+          flutter analyze lib --no-fatal-infos --no-fatal-warnings >> /tmp/an.log 2>&1
+          echo "ANALYZE_EXIT=$?" >> /tmp/an.log
+          flutter test test/crane_stability_test.dart test/space_fit_test.dart > /tmp/tst.log 2>&1
+          echo "TEST_EXIT=$?" >> /tmp/tst.log
+          echo "=== analyze tail ==="; tail -25 /tmp/an.log
+          echo "=== tests tail ==="; tail -20 /tmp/tst.log
+      - name: Build before (x86_64, simulation screen)
+        run: |
+          set +e
+          cd src_before
+          export SHOT_ABI=x86_64
+          flutter pub get > /tmp/b0.log 2>&1
+          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=scene >> /tmp/b0.log 2>&1
+          echo "BUILD_BEFORE_EXIT=$?" >> /tmp/b0.log
+          tail -6 /tmp/b0.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/before.apk
+          ls -la /tmp/before.apk
+      - name: Build after crane (x86_64, auto run of the four boom lengths)
+        run: |
+          set +e
+          cd src
+          export SHOT_ABI=x86_64
+          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=crane --dart-define=DEMO_RUN=true > /tmp/b1.log 2>&1
+          echo "BUILD_CRANE_EXIT=$?" >> /tmp/b1.log
+          tail -6 /tmp/b1.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/crane.apk
+          ls -la /tmp/crane.apk
+      - name: Build after sketch (x86_64, model already built)
+        run: |
+          set +e
+          cd src
+          export SHOT_ABI=x86_64
+          flutter build apk --debug --target-platform android-x64 --dart-define=NO_FIREBASE=true --dart-define=DEMO_SHOT=sketch --dart-define=DEMO_BUILT=true > /tmp/b2.log 2>&1
+          echo "BUILD_SKETCH_EXIT=$?" >> /tmp/b2.log
+          tail -6 /tmp/b2.log
+          cp build/app/outputs/flutter-apk/app-debug.apk /tmp/sketch.apk
+          ls -la /tmp/sketch.apk
+      - name: Emulator screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none
+          script: bash shots.sh
+      - name: Collect results
+        if: always()
+        run: |
+          mkdir -p out
+          cp -a /tmp/shots/*.png out/ 2>/dev/null || true
+          cp /tmp/an.log out/ 2>/dev/null || true
+          cp /tmp/tst.log out/ 2>/dev/null || true
+          cp /tmp/b0.log /tmp/b1.log /tmp/b2.log out/ 2>/dev/null || true
+          cp /tmp/logcat.txt out/ 2>/dev/null || true
+          ls -la out | head -40
+          {
+            echo "ANALYZE: $(grep ANALYZE_EXIT /tmp/an.log 2>/dev/null)"
+            echo "TESTS: $(grep TEST_EXIT /tmp/tst.log 2>/dev/null)"
+            echo "BUILD_BEFORE: $(grep BUILD_BEFORE_EXIT /tmp/b0.log 2>/dev/null)"
+            echo "BUILD_CRANE: $(grep BUILD_CRANE_EXIT /tmp/b1.log 2>/dev/null)"
+            echo "BUILD_SKETCH: $(grep BUILD_SKETCH_EXIT /tmp/b2.log 2>/dev/null)"
+            echo "SHOTS: $(ls /tmp/shots/*.png 2>/dev/null | wc -l)"
+          } > out/RESULT.txt
+          cat out/RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: out/**
+          retention-days: 3
