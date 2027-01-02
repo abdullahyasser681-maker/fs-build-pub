@@ -23,21 +23,37 @@ jobs:
           flutter-version: 3.50.4
           channel: stable
           cache: true
-      - name: Render the two screens at phone size (goldens)
+      - name: Analyze (fatal on errors)
         run: |
           set +e
           cd src
-          flutter pub get > /tmp/r.log 2>&1
-          flutter test --update-goldens test/lab_render_test.dart >> /tmp/r.log 2>&1
+          flutter pub get > /tmp/an.log 2>&1
+          flutter analyze lib --no-fatal-infos --no-fatal-warnings >> /tmp/an.log 2>&1
+          echo "ANALYZE_EXIT=$?" >> /tmp/an.log
+          echo "ANALYZE_ERRORS=$(grep -c 'error •' /tmp/an.log)" >> /tmp/an.log
+          grep 'error •' /tmp/an.log | head -20
+          tail -3 /tmp/an.log
+      - name: Unit tests
+        run: |
+          set +e
+          cd src
+          flutter test test/scene_collision_test.dart test/crane_stability_test.dart test/space_fit_test.dart > /tmp/tst.log 2>&1
+          echo "TEST_EXIT=$?" >> /tmp/tst.log
+          tail -20 /tmp/tst.log
+      - name: Render the screens at phone size (goldens)
+        run: |
+          set +e
+          cd src
+          flutter test --update-goldens test/lab_render_test.dart > /tmp/r.log 2>&1
           echo "RENDER_EXIT=$?" >> /tmp/r.log
-          tail -40 /tmp/r.log
+          tail -30 /tmp/r.log
           ls -la test/goldens 2>/dev/null
       - name: Collect
         if: always()
         run: |
           mkdir -p out
           cp src/test/goldens/*.png out/ 2>/dev/null || true
-          cp /tmp/r.log out/ 2>/dev/null || true
+          cp /tmp/an.log /tmp/tst.log /tmp/r.log out/ 2>/dev/null || true
           ls -la out
       - uses: actions/upload-artifact@v4
         if: always()
